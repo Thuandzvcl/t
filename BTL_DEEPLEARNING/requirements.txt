@@ -1,1 +1,5 @@
-# Uses only the Python standard library; Ollama is the local model runtime.
+torch>=2.6
+transformers>=4.46,<5
+accelerate
+bitsandbytes
+sentence-transformers

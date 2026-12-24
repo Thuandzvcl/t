@@ -5,6 +5,7 @@ from code_assistant import (
     AssistantError,
     chunk_text,
     cosine_similarity,
+    fit_context,
     is_indexable,
 )
 
@@ -42,6 +43,15 @@ class SimilarityTests(unittest.TestCase):
     def test_rejects_mismatched_embedding_dimensions(self):
         with self.assertRaises(AssistantError):
             cosine_similarity([1.0], [1.0, 0.0])
+
+
+class FitContextTests(unittest.TestCase):
+    def test_drops_lowest_ranked_chunks_until_it_fits(self):
+        self.assertEqual(fit_context([1, 2, 3], lambda c: 10 * len(c), 20), [1, 2])
+
+    def test_rejects_prompt_that_cannot_fit(self):
+        with self.assertRaises(AssistantError):
+            fit_context([], lambda c: 99, 20)
 
 
 if __name__ == "__main__":
