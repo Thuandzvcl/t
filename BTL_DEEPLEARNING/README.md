@@ -11,9 +11,20 @@ cho bản này.
 
     pip install -r requirements.txt
     python code_assistant.py index .
-    python code_assistant.py generate "Explain how the RAG index is built."
+    python code_assistant.py generate "Giải thích cách tạo chỉ mục RAG."
     python code_assistant.py review --diff-file demo.diff
     python code_assistant.py review --repo /duong/dan/repo --base main
+
+## Hỏi đáp có căn cứ
+
+`knowledge/qa.jsonl` chứa các cặp hỏi-đáp đã kiểm chứng để RAG truy xuất cùng
+mã nguồn và tài liệu. Mỗi dòng là một JSON object có `question` và `answer`;
+`source` là tùy chọn nhưng nên ghi file hoặc tài liệu làm căn cứ. Khi bổ sung
+hoặc sửa dữ liệu, chạy lại lệnh `index` để cập nhật chỉ mục.
+
+Đây là RAG, không phải fine-tune trọng số model. Độ chính xác phụ thuộc vào câu
+trả lời và nguồn được kiểm chứng; hãy thêm các câu hỏi kiểm thử riêng trước khi
+dùng cho quyết định quan trọng.
 
 Model lớn hơn (tùy chọn đặt trước lệnh con):
 

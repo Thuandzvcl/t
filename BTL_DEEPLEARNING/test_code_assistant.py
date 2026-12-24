@@ -7,6 +7,7 @@ from code_assistant import (
     cosine_similarity,
     fit_context,
     is_indexable,
+    qa_jsonl_chunks,
 )
 
 
@@ -34,6 +35,28 @@ class IndexFilteringTests(unittest.TestCase):
     def test_includes_supported_source_and_docs(self):
         self.assertTrue(is_indexable(Path("src/main.py")))
         self.assertTrue(is_indexable(Path("README.md")))
+        self.assertTrue(is_indexable(Path("knowledge/qa.jsonl")))
+
+
+class QAKnowledgeTests(unittest.TestCase):
+    def test_jsonl_qa_keeps_source_line_and_formats_answer(self):
+        chunks = qa_jsonl_chunks(
+            "knowledge/qa.jsonl",
+            '\n{"question":"Cách tạo index?","answer":"Chạy lệnh index.","source":"README.md"}\n',
+        )
+        self.assertEqual(len(chunks), 1)
+        self.assertEqual(chunks[0]["line_start"], 2)
+        self.assertIn("Question: Cách tạo index?", chunks[0]["content"])
+        self.assertIn("Answer: Chạy lệnh index.", chunks[0]["content"])
+        self.assertIn("Source: README.md", chunks[0]["content"])
+
+    def test_jsonl_qa_rejects_missing_answer(self):
+        with self.assertRaisesRegex(AssistantError, "non-empty answer"):
+            qa_jsonl_chunks("knowledge/qa.jsonl", '{"question":"Cách tạo index?"}')
+
+    def test_jsonl_qa_reports_malformed_json_with_line(self):
+        with self.assertRaisesRegex(AssistantError, r"qa\.jsonl:1"):
+            qa_jsonl_chunks("knowledge/qa.jsonl", "{not json}")
 
 
 class SimilarityTests(unittest.TestCase):
