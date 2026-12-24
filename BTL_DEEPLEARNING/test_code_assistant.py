@@ -1,13 +1,20 @@
+import sys
+import types
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from code_assistant import (
     AssistantError,
+    build_parser,
     chunk_text,
     cosine_similarity,
     fit_context,
     is_indexable,
+    load_llm,
+    main,
     qa_jsonl_chunks,
+    select_device,
 )
 
 
@@ -75,6 +82,77 @@ class FitContextTests(unittest.TestCase):
     def test_rejects_prompt_that_cannot_fit(self):
         with self.assertRaises(AssistantError):
             fit_context([], lambda c: 99, 20)
+
+
+class DeviceSelectionTests(unittest.TestCase):
+    def test_selects_cuda_when_available(self):
+        self.assertEqual(select_device(True), "cuda:0")
+
+    def test_falls_back_to_cpu_unless_gpu_is_required(self):
+        self.assertEqual(select_device(False), "cpu")
+        with self.assertRaisesRegex(AssistantError, "CUDA is required"):
+            select_device(False, require_gpu=True)
+
+    def test_require_gpu_flag_is_available_before_command(self):
+        args = build_parser().parse_args(["--require-gpu", "generate", "question"])
+        self.assertTrue(args.require_gpu)
+
+    def test_require_gpu_stops_before_indexing_when_cuda_is_unavailable(self):
+        torch = types.ModuleType("torch")
+        torch.cuda = types.SimpleNamespace(is_available=lambda: False)
+
+        with patch.dict(sys.modules, {"torch": torch}):
+            with patch("code_assistant.index_path") as index_path:
+                self.assertEqual(main(["--require-gpu", "index", "."]), 1)
+
+        index_path.assert_not_called()
+
+
+class GpuPlacementTests(unittest.TestCase):
+    def test_language_model_is_placed_on_the_current_cuda_device(self):
+        class FakeDevice:
+            type = "cuda"
+
+            def __str__(self):
+                return "cuda:1"
+
+        torch = types.ModuleType("torch")
+        torch.cuda = types.SimpleNamespace(
+            is_available=lambda: True,
+            current_device=lambda: 1,
+            get_device_name=lambda _index: "Test GPU",
+        )
+        torch.float16 = "float16"
+        torch.float32 = "float32"
+
+        model = types.SimpleNamespace(
+            device=FakeDevice(),
+            eval=lambda: model,
+        )
+        tokenizer = object()
+        model_loader = types.SimpleNamespace(
+            from_pretrained=lambda _model_id, **kwargs: (captured.update(kwargs) or model)
+        )
+        tokenizer_loader = types.SimpleNamespace(
+            from_pretrained=lambda _model_id: tokenizer
+        )
+        transformers = types.ModuleType("transformers")
+        transformers.AutoModelForCausalLM = model_loader
+        transformers.AutoTokenizer = tokenizer_loader
+        transformers.BitsAndBytesConfig = object
+        captured = {}
+
+        load_llm.cache_clear()
+        with patch.dict(
+            sys.modules, {"torch": torch, "transformers": transformers}
+        ):
+            loaded_tokenizer, loaded_model = load_llm("test-model", False)
+        load_llm.cache_clear()
+
+        self.assertIs(loaded_tokenizer, tokenizer)
+        self.assertIs(loaded_model, model)
+        self.assertEqual(captured["device_map"], {"": 1})
+        self.assertEqual(captured["torch_dtype"], "float16")
 
 
 if __name__ == "__main__":

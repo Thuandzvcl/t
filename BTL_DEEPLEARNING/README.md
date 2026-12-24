@@ -10,9 +10,9 @@ Chạy trên Kaggle với GPU T4 x2 (import `kaggle_run.ipynb`). Máy khoảng 6
 cho bản này.
 
     pip install -r requirements.txt
-    python code_assistant.py index .
-    python code_assistant.py generate "Giải thích cách tạo chỉ mục RAG."
-    python code_assistant.py review --diff-file demo.diff
+    python code_assistant.py --require-gpu index .
+    python code_assistant.py --require-gpu generate "Giải thích cách tạo chỉ mục RAG."
+    python code_assistant.py --require-gpu review --diff-file demo.diff
     python code_assistant.py review --repo /duong/dan/repo --base main
 
 ## Hỏi đáp có căn cứ
@@ -25,6 +25,11 @@ hoặc sửa dữ liệu, chạy lại lệnh `index` để cập nhật chỉ m
 Đây là RAG, không phải fine-tune trọng số model. Độ chính xác phụ thuộc vào câu
 trả lời và nguồn được kiểm chứng; hãy thêm các câu hỏi kiểm thử riêng trước khi
 dùng cho quyết định quan trọng.
+
+`--require-gpu` giúp Kaggle dừng với lỗi rõ ràng thay vì chạy âm thầm trên CPU.
+Model 1.3B được đặt trên một GPU; GPU thứ hai có thể nhàn là bình thường với model
+nhỏ và sinh từng token tuần tự. Khi chạy, CLI in thiết bị model và tốc độ token.
+Torch không bị ghim phiên bản để tránh thay thế bản CUDA Kaggle đã cài sẵn.
 
 Model lớn hơn (tùy chọn đặt trước lệnh con):
 

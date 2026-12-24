@@ -10,6 +10,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -24,7 +25,7 @@ CHUNK_OVERLAP = 15
 MAX_FILE_BYTES = 1_000_000
 MAX_CHUNK_CHARS = 6000
 MAX_DIFF_CHARS = 60_000
-MAX_NEW_TOKENS = 1024
+MAX_NEW_TOKENS = 512
 
 SUPPORTED_SUFFIXES = {
     ".c", ".cc", ".cpp", ".cs", ".css", ".dart", ".go", ".h", ".hpp",
@@ -52,20 +53,32 @@ def missing_package(exc: ImportError) -> AssistantError:
     return AssistantError(f"Missing package ({exc}). Run: pip install -r requirements.txt")
 
 
+def select_device(cuda_available: bool, require_gpu: bool = False) -> str:
+    if require_gpu and not cuda_available:
+        raise AssistantError(
+            "CUDA is required, but PyTorch cannot see an NVIDIA GPU."
+        )
+    return "cuda:0" if cuda_available else "cpu"
+
+
 @lru_cache(maxsize=1)
 def load_embedder(model_id: str):
     try:
+        import torch
         from sentence_transformers import SentenceTransformer
     except ImportError as exc:
         raise missing_package(exc) from exc
     try:
-        return SentenceTransformer(model_id)
+        device = select_device(torch.cuda.is_available())
+        embedder = SentenceTransformer(model_id, device=device)
+        print(f"Embedding model device: {embedder.device}", file=sys.stderr)
+        return embedder
     except (OSError, ValueError) as exc:
         raise AssistantError(f"Cannot load embedding model {model_id!r}: {exc}") from exc
 
 
 def embed_texts(texts: list[str], model: str) -> list[list[float]]:
-    vectors = load_embedder(model).encode(texts, batch_size=8, normalize_embeddings=True)
+    vectors = load_embedder(model).encode(texts, batch_size=16, normalize_embeddings=True)
     return [[float(value) for value in vector] for vector in vectors]
 
 
@@ -81,7 +94,7 @@ def load_llm(model_id: str, load_4bit: bool):
         raise AssistantError("--4bit needs an NVIDIA GPU.")
     options: dict[str, Any] = {"torch_dtype": torch.float16 if gpu else torch.float32}
     if gpu:
-        options["device_map"] = "auto"
+        options["device_map"] = {"": torch.cuda.current_device()}
     if load_4bit:
         options["quantization_config"] = BitsAndBytesConfig(
             load_in_4bit=True,
@@ -93,6 +106,15 @@ def load_llm(model_id: str, load_4bit: bool):
         model = AutoModelForCausalLM.from_pretrained(model_id, **options)
     except (OSError, ValueError) as exc:
         raise AssistantError(f"Cannot load model {model_id!r}: {exc}") from exc
+    if gpu and model.device.type != "cuda":
+        raise AssistantError(
+            f"CUDA was available, but the language model loaded on {model.device}."
+        )
+    if gpu:
+        gpu_name = torch.cuda.get_device_name(torch.cuda.current_device())
+        print(f"Language model device: {model.device} ({gpu_name})", file=sys.stderr)
+    else:
+        print("CUDA unavailable; language model is running on CPU.", file=sys.stderr)
     return tokenizer, model.eval()
 
 
@@ -113,6 +135,8 @@ def chat_with_context(
     model_id: str,
     load_4bit: bool,
 ) -> str:
+    import torch
+
     tokenizer, model = load_llm(model_id, load_4bit)
 
     def encode(kept):
@@ -132,17 +156,26 @@ def chat_with_context(
     if len(kept) < len(chunks):
         print(f"Note: dropped {len(chunks) - len(kept)} context chunk(s).", file=sys.stderr)
     inputs = encode(kept).to(model.device)
-    output = model.generate(
-        **inputs,
-        max_new_tokens=MAX_NEW_TOKENS,
-        do_sample=False,
-        eos_token_id=tokenizer.eos_token_id,
-        pad_token_id=tokenizer.eos_token_id,
-    )
+    started = time.perf_counter()
+    with torch.inference_mode():
+        output = model.generate(
+            **inputs,
+            max_new_tokens=MAX_NEW_TOKENS,
+            do_sample=False,
+            eos_token_id=tokenizer.eos_token_id,
+            pad_token_id=tokenizer.eos_token_id,
+        )
     new_tokens = output[0][inputs["input_ids"].shape[1] :]
     text = tokenizer.decode(new_tokens, skip_special_tokens=True).strip()
     if not text:
         raise AssistantError("The model returned an empty response.")
+    elapsed = time.perf_counter() - started
+    token_count = new_tokens.shape[-1]
+    print(
+        f"Generated {token_count} tokens in {elapsed:.1f}s "
+        f"({token_count / max(elapsed, 0.001):.1f} tokens/s) on {model.device}.",
+        file=sys.stderr,
+    )
     return text
 
 
@@ -463,6 +496,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--model", default=os.environ.get("CODE_MODEL", DEFAULT_CODE_MODEL)
     )
     parser.add_argument(
+        "--require-gpu",
+        action="store_true",
+        help="Fail instead of silently using CPU when CUDA is unavailable.",
+    )
+    parser.add_argument(
         "--embed-model", default=os.environ.get("EMBED_MODEL", DEFAULT_EMBED_MODEL)
     )
     parser.add_argument("--db", type=Path, default=default_db_path())
@@ -492,6 +530,25 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.require_gpu:
+            try:
+                import torch
+            except ImportError as exc:
+                raise missing_package(exc) from exc
+            if not torch.cuda.is_available():
+                raise AssistantError(
+                    "--require-gpu was set, but torch.cuda.is_available() is False. "
+                    "Enable a Kaggle GPU accelerator and restart the session."
+                )
+            device_names = [
+                torch.cuda.get_device_name(index)
+                for index in range(torch.cuda.device_count())
+            ]
+            print(
+                f"CUDA ready: {len(device_names)} GPU(s): "
+                f"{', '.join(device_names)}",
+                file=sys.stderr,
+            )
         if args.command == "index":
             count = index_path(args.repo.resolve(), args.db, args.embed_model)
             print(f"Indexed {count} code chunks in {args.db}.")
